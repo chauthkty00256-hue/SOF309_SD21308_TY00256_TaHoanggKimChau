@@ -1,0 +1,143 @@
+name: CI Automated Tests (SOF309)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: 'Chọn bộ test chạy thủ công'
+        required: true
+        default: 'all'
+        type: choice
+        options: [ 'all', 'smoke', 'junit', 'testng', 'selenium' ]
+
+jobs:
+  smoke-tests:
+    name: Job 1 - Smoke Gate (TestNG)
+    if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.suite == 'all' || github.event.inputs.suite == 'smoke' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'maven'
+
+      - name: Run Smoke Tests (TestNG -Dgroups=smoke)
+        run: mvn -B test -Ptestng -Dgroups=smoke
+
+      - name: Upload Smoke Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-testng-reports
+          path: |
+            target/surefire-reports/
+            reports/
+          retention-days: 14
+
+  unit-and-servlet-full:
+    name: Job 2 - Unit (JUnit 5) & Full Servlet (TestNG)
+    needs: smoke-tests
+    if: ${{ always() && (needs.smoke-tests.result == 'success' || needs.smoke-tests.result == 'skipped') && (github.event_name != 'workflow_dispatch' || github.event.inputs.suite == 'all' || github.event.inputs.suite == 'junit' || github.event.inputs.suite == 'testng') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'maven'
+
+      - name: Run JUnit 5 Unit Tests (giữ Fail trung thực cho Seeded Bug #1 - R-01)
+        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.suite == 'all' || github.event.inputs.suite == 'junit' }}
+        continue-on-error: true
+        run: |
+          EXIT_CODE=0
+          mvn -B test -Pjunit || EXIT_CODE=$?
+          mkdir -p target/ci-reports/junit
+          cp -r target/surefire-reports/* target/ci-reports/junit/ || true
+          exit $EXIT_CODE
+
+      - name: Run Full TestNG Servlet Tests (giữ Fail trung thực cho Seeded Bug #2 - R-02)
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || github.event.inputs.suite == 'all' || github.event.inputs.suite == 'testng') }}
+        continue-on-error: true
+        run: |
+          EXIT_CODE=0
+          mvn -B test -Ptestng || EXIT_CODE=$?
+          mkdir -p target/ci-reports/testng
+          cp -r target/surefire-reports/* target/ci-reports/testng/ || true
+          exit $EXIT_CODE
+
+      - name: Upload Unit & TestNG Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-and-testng-reports
+          path: |
+            target/ci-reports/
+            reports/
+          retention-days: 14
+
+  selenium-ui-tests:
+    name: Job 3 - Selenium UI E2E (Chrome Headless)
+    needs: smoke-tests
+    if: ${{ always() && (needs.smoke-tests.result == 'success' || needs.smoke-tests.result == 'skipped') && (github.event_name != 'workflow_dispatch' || github.event.inputs.suite == 'all' || github.event.inputs.suite == 'selenium') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'maven'
+
+      - name: Setup Chrome & ChromeDriver
+        uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: stable
+          install-chromedriver: true
+
+      - name: Start AppServer in separate JVM & wait HTTP 200
+        run: |
+          mvn -B test-compile
+          nohup mvn -B exec:exec -Dexec.executable=java -Dexec.args="-Dport=8080 -cp %classpath com.demo.AppServer" > target/app-server.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8080/login >/dev/null 2>&1; then
+              echo "AppServer ready on http://localhost:8080/login"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "AppServer did not start cleanly — check target/app-server.log"
+          cat target/app-server.log || true
+          exit 1
+
+      - name: Run Selenium UI Tests Headless (giữ Fail trung thực cho Seeded Bug #3 - R-03)
+        continue-on-error: true
+        run: mvn -B test -Pselenium -Dheadless=true -DbaseUrl=http://localhost:8080
+
+      - name: Upload Selenium Reports & Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selenium-ui-reports
+          path: |
+            target/surefire-reports/
+            reports/
+            screenshots/
+            target/app-server.log
+          retention-days: 14
