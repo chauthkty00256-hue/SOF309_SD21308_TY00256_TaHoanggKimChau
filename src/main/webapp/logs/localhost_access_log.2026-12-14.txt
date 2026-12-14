@@ -1,0 +1,3 @@
+0:0:0:0:0:0:0:1 - - [14/Dec/2026:12:03:35 +0700] "GET /cinema-ticket-mini HTTP/1.1" 302 -
+0:0:0:0:0:0:0:1 - - [14/Dec/2026:12:03:37 +0700] "GET /cinema-ticket-mini/ HTTP/1.1" 302 -
+0:0:0:0:0:0:0:1 - - [14/Dec/2026:12:03:37 +0700] "GET /cinema-ticket-mini/login HTTP/1.1" 404 780
